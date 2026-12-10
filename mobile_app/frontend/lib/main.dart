@@ -1,9 +1,9 @@
 import 'dart:async';
-import 'dart:ui';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_crashlytics/firebase_crashlytics.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_native_splash/flutter_native_splash.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:provider/provider.dart';
@@ -55,14 +55,18 @@ Future<void> _initializeServices() async {
     await dotenv.load(fileName: '.env.$environment');
     _validateEnv();
 
-    await Firebase.initializeApp(
-      options: FirebaseOptions(
-        apiKey: dotenv.get('FIREBASE_API_KEY'),
-        appId: dotenv.get('FIREBASE_APP_ID'),
-        messagingSenderId: dotenv.get('FIREBASE_MESSAGING_SENDER_ID'),
-        projectId: dotenv.get('FIREBASE_PROJECT_ID'),
-      ),
-    ).timeout(
+    final firebaseInitialization =
+        defaultTargetPlatform == TargetPlatform.android
+            ? Firebase.initializeApp()
+            : Firebase.initializeApp(
+              options: FirebaseOptions(
+                apiKey: dotenv.get('FIREBASE_API_KEY'),
+                appId: dotenv.get('FIREBASE_APP_ID'),
+                messagingSenderId: dotenv.get('FIREBASE_MESSAGING_SENDER_ID'),
+                projectId: dotenv.get('FIREBASE_PROJECT_ID'),
+              ),
+            );
+    await firebaseInitialization.timeout(
       const Duration(seconds: 15),
       onTimeout:
           () => throw TimeoutException('Firebase initialization timed out'),
@@ -85,6 +89,7 @@ Future<void> _initializeServices() async {
     AppLogger.info('App initialized successfully');
   } catch (error, stackTrace) {
     AppLogger.error('Initialization failed', error, stackTrace);
+    rethrow;
   }
 }
 
