@@ -38,14 +38,9 @@ class App extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const environment = String.fromEnvironment(
-      'ENVIRONMENT',
-      defaultValue: 'prod',
-    );
-
     return MaterialApp(
       title: 'vehnWay',
-      debugShowCheckedModeBanner: environment == 'test' || environment == 'dev',
+      debugShowCheckedModeBanner: false,
       theme: ThemeData(
         primarySwatch: Colors.deepPurple,
         primaryColor: AppColors.primary,

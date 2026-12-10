@@ -28,7 +28,7 @@ class _BazaarPageState extends State<BazaarPage> {
   final List<BazaarOffer> _offers = kBazaarOffers;
   final BazaarService _bazaarService = BazaarService();
 
-  Set<String> _purchasedOfferIds = <String>{};
+  Map<String, int?> _purchasedOfferAmounts = <String, int?>{};
   bool _isLoadingPurchases = true;
   String? _purchasingOfferId;
   String? _refundingOfferId;
@@ -40,10 +40,10 @@ class _BazaarPageState extends State<BazaarPage> {
   }
 
   Future<void> _loadPurchasedOffers() async {
-    final ids = await _bazaarService.fetchPurchasedOfferIds();
+    final amounts = await _bazaarService.fetchPurchasedOfferAmounts();
     if (!mounted) return;
     setState(() {
-      _purchasedOfferIds = ids;
+      _purchasedOfferAmounts = amounts;
       _isLoadingPurchases = false;
     });
   }
@@ -55,21 +55,31 @@ class _BazaarPageState extends State<BazaarPage> {
     ]);
   }
 
-  Future<void> _handleBuyOffer(BazaarOffer offer, int currentLiquidEllar) async {
-    final confirmed = await _showPurchaseConfirmationDialog(
+  Future<void> _handleBuyOffer(
+    BazaarOffer offer,
+    int currentLiquidEllar,
+  ) async {
+    final amount = await _showPurchaseConfirmationDialog(
       offer: offer,
       currentLiquidEllar: currentLiquidEllar,
     );
-    if (!confirmed || !mounted) return;
+    if (amount == null || !mounted) return;
 
     setState(() => _purchasingOfferId = offer.id);
 
     try {
-      final result = await _bazaarService.purchaseOffer(offer);
+      final result = await _bazaarService.purchaseOffer(offer, amount: amount);
+      if (!mounted) return;
+
+      final purchasedAmounts =
+          result.alreadyPurchased
+              ? await _bazaarService.fetchPurchasedOfferAmounts()
+              : {..._purchasedOfferAmounts, result.offerId: amount};
+      purchasedAmounts.putIfAbsent(result.offerId, () => null);
       if (!mounted) return;
 
       setState(() {
-        _purchasedOfferIds = {..._purchasedOfferIds, result.offerId};
+        _purchasedOfferAmounts = purchasedAmounts;
         _purchasingOfferId = null;
       });
 
@@ -84,7 +94,8 @@ class _BazaarPageState extends State<BazaarPage> {
       } else {
         CustomSnackBar.showSuccess(
           context,
-          'Purchased ${offer.partnerName} offer! Discount unlocked.',
+          'Purchased ${offer.partnerName} offer! '
+          '${offer.discountSummaryFor(amount)} unlocked.',
         );
       }
     } on BazaarPurchaseException catch (e) {
@@ -104,6 +115,7 @@ class _BazaarPageState extends State<BazaarPage> {
   Future<void> _handleDebugRefund(BazaarOffer offer) async {
     if (!_isTestEnvironment) return;
 
+    final refundedAmount = _purchasedOfferAmounts[offer.id] ?? offer.priceEllar;
     setState(() => _refundingOfferId = offer.id);
 
     try {
@@ -111,8 +123,8 @@ class _BazaarPageState extends State<BazaarPage> {
       if (!mounted) return;
 
       setState(() {
-        _purchasedOfferIds =
-            _purchasedOfferIds.where((id) => id != result.offerId).toSet();
+        _purchasedOfferAmounts = Map<String, int?>.of(_purchasedOfferAmounts)
+          ..remove(result.offerId);
         _refundingOfferId = null;
       });
 
@@ -121,7 +133,8 @@ class _BazaarPageState extends State<BazaarPage> {
 
       CustomSnackBar.showInfo(
         context,
-        'Debug refund: +${offer.priceEllar} Liquid Ellars restored. You can buy ${offer.partnerName} again.',
+        'Debug refund: +$refundedAmount Liquid Ellars restored. '
+        'You can buy ${offer.partnerName} again.',
       );
     } on BazaarPurchaseException catch (e) {
       if (!mounted) return;
@@ -137,95 +150,125 @@ class _BazaarPageState extends State<BazaarPage> {
     }
   }
 
-  Future<bool> _showPurchaseConfirmationDialog({
+  Future<int?> _showPurchaseConfirmationDialog({
     required BazaarOffer offer,
     required int currentLiquidEllar,
   }) async {
-    final remaining = currentLiquidEllar - offer.priceEllar;
+    if (currentLiquidEllar <= 0) return null;
+    final maximumSpend = currentLiquidEllar.clamp(1, offer.priceEllar).toInt();
+    var selectedSpend = maximumSpend;
     final accentColor = Color(offer.accentColorValue);
 
-    final result = await showDialog<bool>(
+    final result = await showDialog<int>(
       context: context,
       builder: (dialogContext) {
-        return AlertDialog(
-          backgroundColor: AppColors.darkGreyBackground,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-            side: BorderSide(color: Colors.white.withOpacity(0.12)),
-          ),
-          title: const Text(
-            'Confirm Offer Purchase',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 18,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '${offer.partnerName} — ${offer.tagline}',
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            final remaining = currentLiquidEllar - selectedSpend;
+            return AlertDialog(
+              backgroundColor: AppColors.darkGreyBackground,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(20),
+                side: BorderSide(color: Colors.white.withOpacity(0.12)),
+              ),
+              title: const Text(
+                'Choose Your Discount',
                 style: TextStyle(
-                  color: accentColor,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 14),
-              _BalanceSummaryRow(
-                label: 'Offer Cost',
-                value: '${offer.priceEllar} Liquid Ellars',
-                valueColor: Colors.white,
-              ),
-              const SizedBox(height: 8),
-              _BalanceSummaryRow(
-                label: 'Current Balance',
-                value: '$currentLiquidEllar Liquid Ellars',
-                valueColor: Colors.white70,
-              ),
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 10),
-                child: Divider(color: Colors.white12, height: 1),
-              ),
-              _BalanceSummaryRow(
-                label: 'Remaining After Purchase',
-                value: '$remaining Liquid Ellars',
-                valueColor: AppColors.severitySuccess,
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text(
-                'Cancel',
-                style: TextStyle(color: Colors.white60),
-              ),
-            ),
-            ElevatedButton(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: accentColor,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(10),
-                ),
-              ),
-              child: Text(
-                'Buy (${offer.priceEllar} Ellars)',
-                style: const TextStyle(
                   color: Colors.white,
+                  fontSize: 18,
                   fontWeight: FontWeight.bold,
                 ),
               ),
-            ),
-          ],
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '${offer.partnerName} — ${offer.tagline}',
+                    style: TextStyle(
+                      color: accentColor,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  _BalanceSummaryRow(
+                    label: 'Spend',
+                    value: '$selectedSpend Liquid Ellars',
+                    valueColor: Colors.white,
+                  ),
+                  Slider(
+                    value: selectedSpend.toDouble(),
+                    min: 1,
+                    max: maximumSpend.toDouble(),
+                    divisions: maximumSpend > 1 ? maximumSpend - 1 : null,
+                    label: '$selectedSpend Ellars',
+                    activeColor: accentColor,
+                    onChanged:
+                        maximumSpend == 1
+                            ? null
+                            : (value) => setDialogState(
+                              () => selectedSpend = value.round(),
+                            ),
+                  ),
+                  Text(
+                    offer.discountSummaryFor(selectedSpend),
+                    style: TextStyle(
+                      color: accentColor,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  _BalanceSummaryRow(
+                    label: 'Current Balance',
+                    value: '$currentLiquidEllar Liquid Ellars',
+                    valueColor: Colors.white70,
+                  ),
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 10),
+                    child: Divider(color: Colors.white12, height: 1),
+                  ),
+                  _BalanceSummaryRow(
+                    label: 'Remaining After Purchase',
+                    value: '$remaining Liquid Ellars',
+                    valueColor: AppColors.severitySuccess,
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: const Text(
+                    'Cancel',
+                    style: TextStyle(color: Colors.white60),
+                  ),
+                ),
+                ElevatedButton(
+                  onPressed:
+                      () => Navigator.of(dialogContext).pop(selectedSpend),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: accentColor,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                  child: Text(
+                    'Buy $selectedSpend Ellars',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
         );
       },
     );
 
-    return result ?? false;
+    return result;
   }
 
   @override
@@ -241,11 +284,16 @@ class _BazaarPageState extends State<BazaarPage> {
               final liquidEllar = userProvider.currentUser?.liquidEllar ?? 0;
               final activeOffers =
                   _offers
-                      .where((offer) => _purchasedOfferIds.contains(offer.id))
+                      .where(
+                        (offer) => _purchasedOfferAmounts.containsKey(offer.id),
+                      )
                       .toList();
               final availableOffers =
                   _offers
-                      .where((offer) => !_purchasedOfferIds.contains(offer.id))
+                      .where(
+                        (offer) =>
+                            !_purchasedOfferAmounts.containsKey(offer.id),
+                      )
                       .toList();
 
               return CustomScrollView(
@@ -301,6 +349,8 @@ class _BazaarPageState extends State<BazaarPage> {
                               offer: offer,
                               userLiquidEllar: liquidEllar,
                               isPurchased: true,
+                              purchasedEllarAmount:
+                                  _purchasedOfferAmounts[offer.id],
                               isLoadingStatus: _isLoadingPurchases,
                               isRefunding: _refundingOfferId == offer.id,
                               onDebugRefund:
@@ -434,10 +484,7 @@ class _EmptySectionCard extends StatelessWidget {
   final IconData icon;
   final String message;
 
-  const _EmptySectionCard({
-    required this.icon,
-    required this.message,
-  });
+  const _EmptySectionCard({required this.icon, required this.message});
 
   @override
   Widget build(BuildContext context) {

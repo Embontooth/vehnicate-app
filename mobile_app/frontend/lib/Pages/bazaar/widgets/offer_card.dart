@@ -10,6 +10,7 @@ class OfferCard extends StatelessWidget {
   final BazaarOffer offer;
   final int userLiquidEllar;
   final bool isPurchased;
+  final int? purchasedEllarAmount;
   final bool isPurchasing;
   final bool isRefunding;
   final bool isLoadingStatus;
@@ -21,6 +22,7 @@ class OfferCard extends StatelessWidget {
     required this.offer,
     required this.userLiquidEllar,
     this.isPurchased = false,
+    this.purchasedEllarAmount,
     this.isPurchasing = false,
     this.isRefunding = false,
     this.isLoadingStatus = false,
@@ -28,22 +30,14 @@ class OfferCard extends StatelessWidget {
     this.onDebugRefund,
   });
 
-  int get _ellarShortfall {
-    final diff = offer.priceEllar - userLiquidEllar;
-    return diff > 0 ? diff : 0;
-  }
-
-  bool get _hasEnoughEllars => userLiquidEllar >= offer.priceEllar;
+  int get _maximumSpend => userLiquidEllar.clamp(0, offer.priceEllar).toInt();
 
   void _openPartnerPage(BuildContext context, {required String url}) {
     Navigator.push(
       context,
       MaterialPageRoute(
         builder:
-            (_) => PartnerWebviewPage(
-              partnerName: offer.partnerName,
-              url: url,
-            ),
+            (_) => PartnerWebviewPage(partnerName: offer.partnerName, url: url),
       ),
     );
   }
@@ -160,6 +154,18 @@ class OfferCard extends StatelessWidget {
                       height: 1.5,
                     ),
                   ),
+                  if (isPurchased) ...[
+                    const SizedBox(height: 10),
+                    Text(
+                      'Your unlocked discount: '
+                      '${offer.discountSummaryFor(purchasedEllarAmount ?? offer.priceEllar)}',
+                      style: TextStyle(
+                        color: accentColor,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
                   if (!isPurchased) ...[
                     const SizedBox(height: 12),
                     _PartnerPreviewLink(
@@ -221,7 +227,9 @@ class OfferCard extends StatelessWidget {
                       ? null
                       : () => _openPartnerPage(context, url: offer.redeemUrl),
               onLongPress:
-                  (onDebugRefund != null && !isRefunding) ? onDebugRefund : null,
+                  (onDebugRefund != null && !isRefunding)
+                      ? onDebugRefund
+                      : null,
               icon:
                   isRefunding
                       ? const SizedBox(
@@ -261,7 +269,8 @@ class OfferCard extends StatelessWidget {
           if (onDebugRefund != null) ...[
             const SizedBox(height: 8),
             Text(
-              'Test mode: Hold Redeem Discount to refund ${offer.priceEllar} ellars & re-buy.',
+              'Test mode: Hold Redeem Discount to refund '
+              '${purchasedEllarAmount ?? offer.priceEllar} ellars & re-buy.',
               style: const TextStyle(color: Colors.white38, fontSize: 11),
             ),
           ],
@@ -269,8 +278,7 @@ class OfferCard extends StatelessWidget {
       );
     }
 
-    final shortfall = _ellarShortfall;
-    final canBuy = _hasEnoughEllars && !isPurchasing && onBuy != null;
+    final canBuy = _maximumSpend > 0 && !isPurchasing && onBuy != null;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -292,15 +300,17 @@ class OfferCard extends StatelessWidget {
                         )
                         : Icon(
                           Icons.shopping_bag_rounded,
-                          color: _hasEnoughEllars ? Colors.white : Colors.white38,
+                          color: canBuy ? Colors.white : Colors.white38,
                           size: 18,
                         ),
                 label: Text(
                   isPurchasing
                       ? 'Purchasing...'
-                      : 'Buy (${offer.priceEllar} Ellars)',
+                      : canBuy
+                      ? 'Choose Ellars'
+                      : 'Need Liquid Ellars',
                   style: TextStyle(
-                    color: _hasEnoughEllars ? Colors.white : Colors.white38,
+                    color: canBuy ? Colors.white : Colors.white38,
                     fontWeight: FontWeight.bold,
                     fontSize: 14,
                   ),
@@ -316,41 +326,6 @@ class OfferCard extends StatelessWidget {
                 ),
               ),
             ),
-            if (shortfall > 0) ...[
-              const SizedBox(width: 10),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 12,
-                ),
-                decoration: BoxDecoration(
-                  color: AppColors.warning.withOpacity(0.14),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: AppColors.warning.withOpacity(0.45),
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Icon(
-                      Icons.water_drop_rounded,
-                      color: AppColors.chartAmber,
-                      size: 15,
-                    ),
-                    const SizedBox(width: 5),
-                    Text(
-                      'Need $shortfall more',
-                      style: const TextStyle(
-                        color: AppColors.chartAmber,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
           ],
         ),
         const SizedBox(height: 10),
@@ -360,7 +335,7 @@ class OfferCard extends StatelessWidget {
             SizedBox(width: 6),
             Expanded(
               child: Text(
-                'Buy this offer with Liquid Ellars to unlock Redeem Discount.',
+                'Choose how many Ellars to spend; discounts scale proportionally.',
                 style: TextStyle(color: Colors.white38, fontSize: 12),
               ),
             ),
@@ -439,9 +414,7 @@ class _StatusOrPricePill extends StatelessWidget {
         decoration: BoxDecoration(
           color: AppColors.severitySuccess.withOpacity(0.18),
           borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: AppColors.severitySuccess.withOpacity(0.5),
-          ),
+          border: Border.all(color: AppColors.severitySuccess.withOpacity(0.5)),
         ),
         child: const Row(
           mainAxisSize: MainAxisSize.min,
@@ -475,14 +448,10 @@ class _StatusOrPricePill extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(
-            Icons.water_drop_rounded,
-            color: Colors.white,
-            size: 14,
-          ),
+          const Icon(Icons.water_drop_rounded, color: Colors.white, size: 14),
           const SizedBox(width: 4),
           Text(
-            '$priceEllar',
+            'Up to $priceEllar',
             style: const TextStyle(
               color: Colors.white,
               fontSize: 13,

@@ -54,11 +54,17 @@ class BazaarService {
     return offerId.isEmpty ? null : offerId;
   }
 
-  /// Fetches the set of offer IDs the current user has already purchased
-  /// from `public.ledger`.
-  Future<Set<String>> fetchPurchasedOfferIds() async {
+  static int? parseSpentEllarsFromComment(String? comment) {
+    if (comment == null) return null;
+    final match = RegExp(r'\bspend=(\d+)\b').firstMatch(comment);
+    final amount = int.tryParse(match?.group(1) ?? '');
+    return amount != null && amount > 0 ? amount : null;
+  }
+
+  /// Fetches purchased offer IDs and their spend from `public.ledger`.
+  Future<Map<String, int?>> fetchPurchasedOfferAmounts() async {
     final firebaseUser = FirebaseAuth.instance.currentUser;
-    if (firebaseUser == null) return <String>{};
+    if (firebaseUser == null) return <String, int?>{};
 
     try {
       final client = await _core.getAuthenticatedClient();
@@ -68,25 +74,37 @@ class BazaarService {
           .eq('sender_id', firebaseUser.uid)
           .eq('type', bazaarTransactionType);
 
-      final ids = <String>{};
+      final amounts = <String, int?>{};
       for (final row in response as List) {
         final comment = (row as Map<String, dynamic>)['comment'] as String?;
         final offerId = parseOfferIdFromComment(comment);
         if (offerId != null) {
-          ids.add(offerId);
+          final amount = parseSpentEllarsFromComment(comment);
+          if (!amounts.containsKey(offerId) || amount != null) {
+            amounts[offerId] = amount;
+          }
         }
       }
-      return ids;
+      return amounts;
     } catch (e, stack) {
       AppLogger.warning('Failed to load purchased bazaar offers', e, stack);
-      return <String>{};
+      return <String, int?>{};
     }
   }
 
-  /// Atomically purchases [offer] via `purchase_bazaar_offer` RPC:
-  /// withdraws [offer.priceEllar] Liquid Ellars from the signed-in user,
-  /// deposits them to [offer.partnerUid], and records the transfer in `ledger`.
-  Future<BazaarPurchaseResult> purchaseOffer(BazaarOffer offer) async {
+  /// Atomically purchases [offer] via `purchase_bazaar_offer` RPC.
+  Future<BazaarPurchaseResult> purchaseOffer(
+    BazaarOffer offer, {
+    required int amount,
+  }) async {
+    if (amount < 1 || amount > offer.priceEllar) {
+      throw ArgumentError.value(
+        amount,
+        'amount',
+        'Must be between 1 and ${offer.priceEllar}.',
+      );
+    }
+
     try {
       final client = await _core.getAuthenticatedClient();
       final response = await client.rpc(
@@ -94,8 +112,10 @@ class BazaarService {
         params: {
           'p_offer_id': offer.id,
           'p_partner_uid': offer.partnerUid,
-          'p_amount': offer.priceEllar,
-          'p_offer_title': '${offer.partnerName} - ${offer.tagline}',
+          'p_amount': amount,
+          'p_offer_title':
+              '${offer.partnerName} - ${offer.discountSummaryFor(amount)}; '
+              'spend=$amount',
         },
       );
 
@@ -139,10 +159,7 @@ class BazaarService {
       final client = await _core.getAuthenticatedClient();
       final response = await client.rpc(
         'debug_refund_bazaar_offer',
-        params: {
-          'p_offer_id': offer.id,
-          'p_partner_uid': offer.partnerUid,
-        },
+        params: {'p_offer_id': offer.id, 'p_partner_uid': offer.partnerUid},
       );
 
       final map = Map<String, dynamic>.from(response as Map);
